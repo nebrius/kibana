@@ -40,6 +40,7 @@ allowBuilds:
   'playwright-chromium': false # browsers installed explicitly in bootstrap
   'protobufjs': false # prints a version-scheme warning
   'puppeteer': false # browser download skipped via .puppeteerrc
+  'unrs-resolver': false # native build; the prebuilt binding arrives as an optional dependency
 
 # @elastic/esql suite versions, referenced via `catalog:` below (replaces the
 # deprecated `$@elastic/esql` override syntax). Must match `@elastic/esql` in
@@ -148,9 +149,6 @@ overrides:
   'd3-format@3': '3.1.0'
   'd3-interpolate@2.0.1>d3-color': 'npm:@elastic/kibana-d3-color@2.0.1'
   'dom-accessibility-api@^0.5.9': '0.5.13'
-  # eslint-plugin-import@2.28.0 needs eslint-module-utils@2.8.x; pnpm floats the
-  # ^2.8.0 range to 2.14.0, which crashes the import/namespace rule (matches yarn).
-  'eslint-module-utils': '2.8.0'
   'focus-lock': '0.11.6'
   'gaxios>node-fetch': '2.7.0'
   'glob-stream': '8.0.0'
