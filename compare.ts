@@ -4,7 +4,14 @@ import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 const ROOT_DIR = import.meta.dirname;
-const RUNS_PER_CONFIG = Number(process.env.RUNS) || 5;
+// Each configuration's time is the median of its runs, which sets aside slow
+// runs while they are fewer than half. Oxlint runs take seconds, so they run
+// 11 times. ESLint runs take far longer (over two hours for
+// eslint-plugin-import on Kibana), so they run 5 times.
+const OXLINT_RUNS = Number(process.env.OXLINT_RUNS) || 11;
+const ESLINT_RUNS = Number(process.env.ESLINT_RUNS) || 5;
+// The machine has 128 GB, and this leaves 32 GB for everything else.
+const HEAP_MB = Number(process.env.HEAP_MB) || 96_000;
 const SKIP_ESLINT = process.env.SKIP_ESLINT === '1';
 
 function formatDuration(duration: number) {
@@ -26,6 +33,41 @@ type RunResult = {
   count: number;
 };
 
+type ConfigResult = RunResult & {
+  // The largest distance from the median of any run after the first.
+  deviation: number;
+};
+
+// Returns the median of one configuration's runs, and prints how far the runs
+// spread around it. The first run fills the file cache, and for ESLint Node's
+// compile cache, so it is often slower than the rest, and the spread leaves it
+// out.
+function summarizeRuns(label: string, runs: RunResult[]): ConfigResult {
+  const counts = runs.map((run) => run.count);
+  const minCount = Math.min(...counts);
+  const maxCount = Math.max(...counts);
+  if (minCount !== maxCount) {
+    console.warn(
+      `  ${label}: non-deterministic error count across runs (range ${minCount}-${maxCount})`
+    );
+  }
+  const duration = median(runs.map((run) => run.duration));
+  const deviation = Math.max(0, ...runs.slice(1).map((run) => Math.abs(run.duration - duration)));
+  if (runs.length > 1) {
+    console.log(
+      `  ${label} spread (runs 2-${runs.length}): ±${((deviation / duration) * 100).toFixed(1)}% of the median, ±${formatDuration(deviation).trim()}`
+    );
+  }
+  return { duration, count: minCount, deviation };
+}
+
+// One row of the summary table. The time is the configuration's median minus
+// its baseline's, so noise in either one moves it, and ± is the worst case:
+// the two spreads added together.
+function formatRow(name: string, result: ConfigResult, baseline: ConfigResult) {
+  return `${name.padEnd(21)}| ${formatCount(result.count)} | ${formatDuration(result.duration - baseline.duration)} | ${formatDuration(result.deviation + baseline.deviation)} |`;
+}
+
 function runOxlintOnce({ config, code }: { config: string; code: string }): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const start = performance.now();
@@ -36,7 +78,7 @@ function runOxlintOnce({ config, code }: { config: string; code: string }): Prom
         cwd: ROOT_DIR,
         env: {
           ...process.env,
-          NODE_OPTIONS: '--max-old-space-size=12000',
+          NODE_OPTIONS: `--max-old-space-size=${HEAP_MB}`,
         },
       }
     );
@@ -94,28 +136,16 @@ async function runOxlint({
   label: string;
   config: string;
   code: string;
-}): Promise<RunResult> {
-  const durations: number[] = [];
-  const counts: number[] = [];
-  for (let i = 0; i < RUNS_PER_CONFIG; i++) {
-    const { duration, count } = await runOxlintOnce({ config, code });
-    durations.push(duration);
-    counts.push(count);
+}): Promise<ConfigResult> {
+  const runs: RunResult[] = [];
+  for (let i = 0; i < OXLINT_RUNS; i++) {
+    const run = await runOxlintOnce({ config, code });
+    runs.push(run);
     console.log(
-      `  (${new Date().toLocaleTimeString()}) ${label} run ${i + 1}/${RUNS_PER_CONFIG}: ${formatDuration(duration).trim()} (${count} errors)`
+      `  (${new Date().toLocaleTimeString()}) ${label} run ${i + 1}/${OXLINT_RUNS}: ${formatDuration(run.duration).trim()} (${run.count} errors)`
     );
   }
-  const minCount = Math.min(...counts);
-  const maxCount = Math.max(...counts);
-  if (minCount !== maxCount) {
-    console.warn(
-      `  ${label}: non-deterministic error count across runs (range ${minCount}-${maxCount})`
-    );
-  }
-  return {
-    duration: median(durations),
-    count: minCount
-  };
+  return summarizeRuns(label, runs);
 }
 
 function runESLintOnce({ config, ruleId }: { config: string; ruleId: string }): Promise<RunResult> {
@@ -128,7 +158,7 @@ function runESLintOnce({ config, ruleId }: { config: string; ruleId: string }): 
         cwd: ROOT_DIR,
         env: {
           ...process.env,
-          NODE_OPTIONS: '--max-old-space-size=12000',
+          NODE_OPTIONS: `--max-old-space-size=${HEAP_MB}`,
         },
       }
     );
@@ -187,28 +217,16 @@ async function runESLint({
   label: string;
   config: string;
   ruleId: string;
-}): Promise<RunResult> {
-  const durations: number[] = [];
-  const counts: number[] = [];
-  for (let i = 0; i < RUNS_PER_CONFIG; i++) {
-    const { duration, count } = await runESLintOnce({ config, ruleId });
-    durations.push(duration);
-    counts.push(count);
+}): Promise<ConfigResult> {
+  const runs: RunResult[] = [];
+  for (let i = 0; i < ESLINT_RUNS; i++) {
+    const run = await runESLintOnce({ config, ruleId });
+    runs.push(run);
     console.log(
-      `  (${new Date().toLocaleTimeString()}) ${label} run ${i + 1}/${RUNS_PER_CONFIG}: ${formatDuration(duration).trim()} (${count} errors)`
+      `  (${new Date().toLocaleTimeString()}) ${label} run ${i + 1}/${ESLINT_RUNS}: ${formatDuration(run.duration).trim()} (${run.count} errors)`
     );
   }
-  const minCount = Math.min(...counts);
-  const maxCount = Math.max(...counts);
-  if (minCount !== maxCount) {
-    console.warn(
-      `  ${label}: non-deterministic error count across runs (range ${minCount}-${maxCount})`
-    );
-  }
-  return {
-    duration: median(durations),
-    count: minCount
-  };
+  return summarizeRuns(label, runs);
 }
 
 console.log(`Running Oxlint Baseline (no-debugger)`);
@@ -234,10 +252,10 @@ const oxlintFastImportResult = await runOxlint({
 
 if (SKIP_ESLINT) {
   console.log(`
-                     | Count      | Time       |
----------------------|------------|------------|
-Oxlint builtin       | ${formatCount(oxlintBuiltinResult.count)} | ${formatDuration(oxlintBuiltinResult.duration - oxlintBaselineResult.duration)} |
-Fast import (Oxlint) | ${formatCount(oxlintFastImportResult.count)} | ${formatDuration(oxlintFastImportResult.duration - oxlintBaselineResult.duration)} |`);
+                     | Count      | Time       | ±          |
+---------------------|------------|------------|------------|
+${formatRow('Oxlint builtin', oxlintBuiltinResult, oxlintBaselineResult)}
+${formatRow('Fast import (Oxlint)', oxlintFastImportResult, oxlintBaselineResult)}`);
   process.exit(0);
 }
 
@@ -270,10 +288,10 @@ const eslintImportXResult = await runESLint({
 });
 
 console.log(`
-                     | Count      | Time       |
----------------------|------------|------------|
-Oxlint builtin       | ${formatCount(oxlintBuiltinResult.count)} | ${formatDuration(oxlintBuiltinResult.duration - oxlintBaselineResult.duration)} |
-Fast import (Oxlint) | ${formatCount(oxlintFastImportResult.count)} | ${formatDuration(oxlintFastImportResult.duration - oxlintBaselineResult.duration)} |
-Fast Import (ESLint) | ${formatCount(eslintFastImportResult.count)} | ${formatDuration(eslintFastImportResult.duration - eslintBaselineResult.duration)} |
-Import (ESLint)      | ${formatCount(eslintImportResult.count)} | ${formatDuration(eslintImportResult.duration - eslintBaselineResult.duration)} |
-Import X (ESLint)    | ${formatCount(eslintImportXResult.count)} | ${formatDuration(eslintImportXResult.duration - eslintBaselineResult.duration)} |`);
+                     | Count      | Time       | ±          |
+---------------------|------------|------------|------------|
+${formatRow('Oxlint builtin', oxlintBuiltinResult, oxlintBaselineResult)}
+${formatRow('Fast import (Oxlint)', oxlintFastImportResult, oxlintBaselineResult)}
+${formatRow('Fast Import (ESLint)', eslintFastImportResult, eslintBaselineResult)}
+${formatRow('Import (ESLint)', eslintImportResult, eslintBaselineResult)}
+${formatRow('Import X (ESLint)', eslintImportXResult, eslintBaselineResult)}`);
